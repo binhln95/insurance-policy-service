@@ -1,0 +1,102 @@
+# Local stack: Policy API + its own PostgreSQL + LocalStack (SNS/SQS).
+#
+#   make up        (or: docker compose up -d --build)   API on http://localhost:5005/graphql
+#   make deps      database + LocalStack only, for `dotnet run` / F5
+#   make up-e2e    API + database on Quotation's LocalStack: real ApplicationApproved -> policy issued
+#   make help      every shortcut
+#
+# Settings come from .env (copy .env.example; every value has a default, so .env is optional).
+# Ports: API 5005 (platform convention), Postgres 15436, LocalStack 4568 (Quotation's keeps 4566, Underwriting's 4567).
+
+name: insurance-policy-service
+
+services:
+  policy-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: insurance-policy-api:local
+    container_name: insurance-policy-api
+    restart: unless-stopped
+    ports:
+      - "${POLICY_API_PORT:-5005}:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__PolicyDb: "Host=policy-db;Port=5432;Database=${POSTGRES_DB:-policy};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}"
+      Database__ApplyMigrationsOnStartup: "true"
+      Jwt__Authority: "${IDENTITY_AUTHORITY:-http://host.docker.internal:5007}"
+      # TEMPORARY dev switch: true = no token check, every request is a dev user with all policy permissions.
+      Auth__Disabled: "${AUTH_DISABLED:-true}"
+      Integrations__Underwriting__GraphQLUrl: "${UNDERWRITING_GRAPHQL_URL:-http://host.docker.internal:5004/graphql}"
+      # SNS/SQS on LocalStack (dummy credentials; LocalStack does not check them).
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      Messaging__Aws__Region: ap-southeast-1
+      Messaging__Aws__ServiceUrl: "${MESSAGING_SERVICE_URL:-http://localstack:4566}"
+      Messaging__Sns__TopicArn: arn:aws:sns:ap-southeast-1:000000000000:insurance-local-policy-events
+      Messaging__Sqs__QueueUrl: "${MESSAGING_SERVICE_URL:-http://localstack:4566}/000000000000/insurance-local-policy-inbox"
+      Messaging__Sqs__WaitTimeSeconds: "5"
+      Policy__Lifecycle__IntervalMinutes: "5"
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # needed on Linux; harmless on macOS/Windows
+    depends_on:
+      policy-db:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+        required: false # `make up-e2e` starts the API without it
+    networks: [default, insurance-platform]
+    healthcheck:
+      # The runtime image has no curl: ask /health/ready (database reachable) over bash's /dev/tcp.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  policy-db:
+    image: postgres:16-alpine
+    container_name: insurance-policy-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-policy}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "${POLICY_DB_PORT:-15436}:5432"
+    volumes:
+      - policy-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # SNS + SQS. Topics and queues are created by scripts/localstack/init-messaging.sh when LocalStack is ready.
+  localstack:
+    image: localstack/localstack:4.4
+    container_name: insurance-policy-localstack
+    restart: unless-stopped
+    environment:
+      SERVICES: sns,sqs
+      AWS_DEFAULT_REGION: ap-southeast-1
+      SQS_ENDPOINT_STRATEGY: path
+    ports:
+      - "${LOCALSTACK_PORT:-4568}:4566"
+    volumes:
+      - ./scripts/localstack/init-messaging.sh:/etc/localstack/init/ready.d/init-messaging.sh:ro
+    healthcheck:
+      # Healthy once the init script has run (topics and queues exist).
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --region ap-southeast-1 --queue-name insurance-local-payment-inbox >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  policy-db-data:
+
+networks:
+  # Shared with the GraphQL gateway (insurance-graphql-gateway), which reaches this API as insurance-policy-api:8080.
+  insurance-platform:
+    name: insurance-platform
+    external: true

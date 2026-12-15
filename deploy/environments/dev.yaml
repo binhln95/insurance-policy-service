@@ -1,0 +1,29 @@
+# dev environment, merged over ../service.yaml.
+# {{ssm:<name>}} is replaced at deploy time with that SSM parameter, written by insurance-platform-infrastructure
+# (stacks Insurance-dev-Database and Insurance-dev-Policy).
+# Never put a secret value here: `secrets` hold ARNs, and ECS injects the values when the container starts.
+region: ap-southeast-1
+
+ecs:
+  cluster: insurance-dev
+
+container:
+  environment:
+    ASPNETCORE_ENVIRONMENT: Production
+    # No separate migration step yet: the service migrates its own database at startup.
+    Database__ApplyMigrationsOnStartup: "true"
+    DB_HOST: "{{ssm:/insurance/dev/platform/database/host}}"
+    DB_PORT: "{{ssm:/insurance/dev/platform/database/port}}"
+    # Signing keys come from Identity over the internal network (Service Connect), never the public gateway.
+    Jwt__Authority: http://identity:8080
+    Jwt__RequireHttpsMetadata: "false"
+    # issuePolicy verifies the claimed approval with Underwriting, over Service Connect.
+    Integrations__Underwriting__GraphQLUrl: http://underwriting:8080/graphql
+    Policy__BusinessTimeZone: Asia/Singapore
+    # SNS/SQS: credentials come from the task role (granted publish / consume by the Policy stack).
+    Messaging__Aws__Region: ap-southeast-1
+    Messaging__Sns__TopicArn: "{{ssm:/insurance/dev/policy/events-topic-arn}}"
+    Messaging__Sqs__QueueUrl: "{{ssm:/insurance/dev/policy/inbox-queue-url}}"
+  secrets:
+    DB_USER: "{{ssm:/insurance/dev/platform/database/secret-arn}}:username::"
+    DB_PASSWORD: "{{ssm:/insurance/dev/platform/database/secret-arn}}:password::"
