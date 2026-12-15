@@ -968,7 +968,7 @@ The Policy Service MVP is complete when:
 ## 20. Recommended Next Service
 
 After Policy Service, the recommended next domain is `insurance-payment-service`.
-
+ 
 This follows naturally because the platform can then manage:
 
 - Premium collection.
