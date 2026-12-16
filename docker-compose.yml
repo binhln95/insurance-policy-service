@@ -22,6 +22,8 @@ services:
       - "${POLICY_API_PORT:-5005}:8080"
     environment:
       ASPNETCORE_ENVIRONMENT: Development
+      # Level of the service's own logs (Trace, Debug, Information, Warning); framework logs stay at appsettings levels.
+      Logging__LogLevel__PolicyService: ${POLICY_LOG_LEVEL:-Debug}
       ConnectionStrings__PolicyDb: "Host=policy-db;Port=5432;Database=${POSTGRES_DB:-policy};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}"
       Database__ApplyMigrationsOnStartup: "true"
       Jwt__Authority: "${IDENTITY_AUTHORITY:-http://host.docker.internal:5007}"

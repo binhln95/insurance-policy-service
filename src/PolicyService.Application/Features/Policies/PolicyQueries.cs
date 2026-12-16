@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PolicyService.Application.Common.Interfaces;
 using PolicyService.Application.Common.Messaging;
 using PolicyService.Application.Common.Models;
@@ -28,21 +29,40 @@ internal sealed class GetPolicyByNumberHandler(IReadRepository<Policy, PolicyId>
 
 public sealed record SearchPoliciesQuery(PolicyFilter Filter) : IQuery<PagedResult<PolicyDto>>;
 
-internal sealed class SearchPoliciesHandler(IReadRepository<Policy, PolicyId> policies, ICurrentUser user)
+internal sealed class SearchPoliciesHandler(
+    IReadRepository<Policy, PolicyId> policies, ICurrentUser user, ILogger<SearchPoliciesHandler> logger)
     : IQueryHandler<SearchPoliciesQuery, PagedResult<PolicyDto>>
 {
     public const int MaxPageSize = 100;
 
     public async Task<PagedResult<PolicyDto>> Handle(SearchPoliciesQuery request, CancellationToken cancellationToken)
     {
+        logger.LogDebug("SearchPoliciesHandler handler invoked for customer {CustomerScope}.", user.CustomerId);
         var filter = request.Filter with
         {
             Page = Math.Max(1, request.Filter.Page),
             PageSize = Math.Clamp(request.Filter.PageSize, 1, MaxPageSize),
         };
 
+        if (filter.Page != request.Filter.Page || filter.PageSize != request.Filter.PageSize)
+        {
+            logger.LogDebug("Policy search paging adjusted from page {RequestedPage} size {RequestedPageSize} to page {Page} size {PageSize}.",
+                request.Filter.Page, request.Filter.PageSize, filter.Page, filter.PageSize);
+        }
+
+        // Ids, status and dates only: the filter carries no personal data.
+        logger.LogDebug(
+            "Searching policies (customer scope {CustomerScope}): customer {CustomerId}, product {ProductId}, status {Status}, application {ApplicationId}, " +
+            "effective {EffectiveFrom}..{EffectiveTo}, expiration {ExpirationFrom}..{ExpirationTo}, page {Page} size {PageSize}.",
+            user.CustomerId, filter.CustomerId, filter.ProductId, filter.Status, filter.ApplicationId,
+            filter.EffectiveFrom, filter.EffectiveTo, filter.ExpirationFrom, filter.ExpirationTo, filter.Page, filter.PageSize);
+
         var total = await policies.CountAsync(new PolicySearchSpec(filter, user.CustomerId, paged: false), cancellationToken);
         var items = await policies.ListAsync(new PolicySearchSpec(filter, user.CustomerId, paged: true), cancellationToken);
+
+        logger.LogInformation("Policy search returned {Count} of {Total} policies (page {Page} size {PageSize}, customer scope {CustomerScope}).",
+            items.Count, total, filter.Page, filter.PageSize, user.CustomerId);
+
         return new PagedResult<PolicyDto>(items.Select(p => p.ToDto()).ToList(), filter.Page, filter.PageSize, total);
     }
 }
